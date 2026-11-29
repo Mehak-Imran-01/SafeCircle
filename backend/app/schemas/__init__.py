@@ -1,3 +1,9 @@
+from app.schemas.device_token import (
+    DeviceTokenRegisterRequest,
+    DeviceTokenResponse,
+    DeviceTokenStatusMessage,
+    DeviceTokenUnregisterRequest,
+)
 from app.schemas.emergency import (
     EmergencyCreate,
     EmergencyResponse,
@@ -30,4 +36,8 @@ __all__ = [
     "EmergencyCreate",
     "EmergencyStatusUpdate",
     "EmergencyResponse",
+    "DeviceTokenRegisterRequest",
+    "DeviceTokenUnregisterRequest",
+    "DeviceTokenResponse",
+    "DeviceTokenStatusMessage",
 ]

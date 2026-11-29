@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship as orm_relationsh
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.models.device_token import DeviceToken
     from app.models.emergency import Emergency
     from app.models.trusted_contact import TrustedContact
 
@@ -68,6 +69,12 @@ class User(Base):
     )
     emergencies: Mapped[list["Emergency"]] = orm_relationship(
         "Emergency",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
+    device_tokens: Mapped[list["DeviceToken"]] = orm_relationship(
+        "DeviceToken",
         back_populates="user",
         cascade="all, delete-orphan",
         lazy="selectin",

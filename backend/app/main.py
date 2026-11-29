@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.v1.auth import router as v1_auth_router
 from app.api.v1.contacts import router as v1_contacts_router
+from app.api.v1.devices import router as v1_devices_router
 from app.api.v1.emergencies import router as v1_emergencies_router
 from app.api.v1.health import router as v1_health_router
 from app.core.config import settings
@@ -52,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(v1_auth_router, prefix=f"{settings.API_V1_PREFIX}/auth")
     app.include_router(v1_contacts_router, prefix=f"{settings.API_V1_PREFIX}/contacts")
     app.include_router(v1_emergencies_router, prefix=f"{settings.API_V1_PREFIX}/emergencies")
+    app.include_router(v1_devices_router, prefix=f"{settings.API_V1_PREFIX}/devices")
 
     return app
 

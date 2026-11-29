@@ -39,6 +39,14 @@ backend/.env
 backend/.env.*
 !backend/.env.example
 
+# Secrets and Firebase Credentials
+backend/secrets/
+secrets/
+*firebase*service*account*.json
+*service_account*.json
+*service-account*.json
+*firebase-adminsdk*.json
+
 # IDE
 .vscode/
 .idea/

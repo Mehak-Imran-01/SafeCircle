@@ -1,5 +1,5 @@
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +11,7 @@ from app.schemas.emergency import (
     EmergencyCreate,
     EmergencyResponse,
 )
+from app.services.sos_notification_service import notify_trusted_contacts_of_sos
 
 router = APIRouter(tags=["Emergencies / SOS"])
 
@@ -29,12 +30,15 @@ router = APIRouter(tags=["Emergencies / SOS"])
 )
 async def create_emergency(
     emergency_in: EmergencyCreate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> EmergencyResponse:
     """Create a new SOS emergency.
 
     Prevents duplicate active emergencies for the same user.
+    After persisting the emergency, enqueues an FCM notification dispatch
+    as a background task so the response is never delayed by Firebase.
     """
     # Check if user already has an active emergency
     stmt = select(Emergency).where(
@@ -60,6 +64,20 @@ async def create_emergency(
     db.add(new_emergency)
     await db.commit()
     await db.refresh(new_emergency)
+
+    # Enqueue FCM notification to trusted contacts in the background.
+    # Passes only plain scalar values — no ORM objects — so the background
+    # task can open its own session safely after the request session closes.
+    background_tasks.add_task(
+        notify_trusted_contacts_of_sos,
+        sender_id=current_user.id,
+        sender_full_name=current_user.full_name,
+        sender_phone=current_user.phone_number,
+        emergency_id=new_emergency.id,
+        latitude=new_emergency.latitude,
+        longitude=new_emergency.longitude,
+    )
+
     return EmergencyResponse.model_validate(new_emergency)
 
 

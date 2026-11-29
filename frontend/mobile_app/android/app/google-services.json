@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "863119039933",
+    "project_id": "safecircle-982a8",
+    "storage_bucket": "safecircle-982a8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:863119039933:android:7558be36c40b1b309c86d4",
+        "android_client_info": {
+          "package_name": "com.safecircle.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBaSJuEMmDTVOx3UEVv8VMUSumR75SZ45g"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

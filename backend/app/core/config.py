@@ -1,3 +1,4 @@
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -19,6 +20,40 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = "dev-insecure-secret-key-change-in-production-safecircle-2026"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+
+    # Firebase Admin / Cloud Messaging Configuration
+    FIREBASE_CREDENTIALS_PATH: str | None = "secrets/firebase-service-account.json"
+
+    @property
+    def resolved_firebase_credentials_path(self) -> str | None:
+        """Resolves FIREBASE_CREDENTIALS_PATH safely relative to the backend directory or CWD.
+
+        Returns an existing file path as a string, or None if the file is not found.
+        """
+        if not self.FIREBASE_CREDENTIALS_PATH:
+            return None
+
+        raw_path = Path(self.FIREBASE_CREDENTIALS_PATH.strip())
+        if raw_path.is_absolute():
+            return str(raw_path) if raw_path.exists() else None
+
+        # Check relative to backend root directory (three levels above this config file)
+        backend_dir = Path(__file__).resolve().parent.parent.parent
+        resolved_in_backend = (backend_dir / raw_path).resolve()
+        if resolved_in_backend.exists() and resolved_in_backend.is_file():
+            return str(resolved_in_backend)
+
+        # Check relative to current working directory
+        resolved_in_cwd = (Path.cwd() / raw_path).resolve()
+        if resolved_in_cwd.exists() and resolved_in_cwd.is_file():
+            return str(resolved_in_cwd)
+
+        # Check under backend/ subdirectory if executed from project root
+        resolved_under_backend = (Path.cwd() / "backend" / raw_path).resolve()
+        if resolved_under_backend.exists() and resolved_under_backend.is_file():
+            return str(resolved_under_backend)
+
+        return None
 
     @property
     def async_database_url(self) -> str:

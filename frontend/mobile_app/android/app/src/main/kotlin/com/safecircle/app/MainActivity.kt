@@ -1,4 +1,4 @@
-package com.safecircle.safecircle
+package com.safecircle.app
 
 import io.flutter.embedding.android.FlutterActivity
 
