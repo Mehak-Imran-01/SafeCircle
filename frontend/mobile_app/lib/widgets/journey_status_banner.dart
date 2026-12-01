@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/journey.dart';
+import '../theme/app_theme.dart';
 
 /// Shared date-time formatter for Safe Journey UI cards.
 String formatJourneyDateTime(DateTime dateTime) {
@@ -80,9 +81,9 @@ class JourneyStatusBanner extends StatelessWidget {
         subtitle = customSubtitle ?? 'This journey was cancelled.';
         break;
       case JourneyStatus.active:
-        bgColor = Colors.deepPurple.shade50;
-        borderColor = Colors.deepPurple.shade300;
-        textColor = Colors.deepPurple.shade900;
+        bgColor = SafeCircleTheme.softBlush;
+        borderColor = SafeCircleTheme.rosePink.withAlpha(110);
+        textColor = SafeCircleTheme.deepPlum;
         iconData = Icons.directions_walk;
         title = 'SAFE JOURNEY ACTIVE';
         subtitle = customSubtitle ??

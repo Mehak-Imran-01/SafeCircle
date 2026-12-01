@@ -17,6 +17,8 @@ class SafeJourneyScreen extends StatefulWidget {
   final LocationService? locationService;
   final TokenStorage? tokenStorage;
   final Journey? initialActiveJourney;
+  final ValueChanged<Journey?>? onActiveJourneyChanged;
+  final bool embedded;
 
   const SafeJourneyScreen({
     super.key,
@@ -24,6 +26,8 @@ class SafeJourneyScreen extends StatefulWidget {
     this.locationService,
     this.tokenStorage,
     this.initialActiveJourney,
+    this.onActiveJourneyChanged,
+    this.embedded = false,
   });
 
   @override
@@ -93,6 +97,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
       if (active?.status != _activeJourney?.status ||
           active?.id != _activeJourney?.id) {
         setState(() => _activeJourney = active);
+        widget.onActiveJourneyChanged?.call(active);
         _syncTimers();
       }
     } catch (_) {
@@ -121,6 +126,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
         _history = history;
         _isLoading = false;
       });
+      widget.onActiveJourneyChanged?.call(active);
       _syncTimers();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -242,6 +248,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
         _capturedLon = null;
         _isSubmitting = false;
       });
+      widget.onActiveJourneyChanged?.call(created);
       _syncTimers();
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -294,6 +301,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
         _history = history;
         _isSubmitting = false;
       });
+      widget.onActiveJourneyChanged?.call(null);
       _syncTimers();
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -366,6 +374,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
         _history = history;
         _isSubmitting = false;
       });
+      widget.onActiveJourneyChanged?.call(null);
       _syncTimers();
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -397,11 +406,64 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
+    final body = SafeArea(
+      top: !widget.embedded,
+      child: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : RefreshIndicator(
+              onRefresh: _loadData,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_errorMessage != null) ...[
+                      MaterialBanner(
+                        content: Text(_errorMessage!),
+                        actions: [
+                          TextButton(
+                            onPressed: _loadData,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_activeJourney != null && _activeJourney!.isOngoing)
+                      _buildActiveJourneyCard(_activeJourney!, theme, colorScheme)
+                    else
+                      _buildStartJourneyCard(theme, colorScheme),
+                    const SizedBox(height: 24),
+                    _buildHistorySection(theme, colorScheme),
+                  ],
+                ),
+              ),
+            ),
+    );
+
+    if (widget.embedded) {
+      return Column(
+        children: [
+          AppBar(
+            automaticallyImplyLeading: false,
+            title: const Text('Safe Journey'),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.refresh),
+                tooltip: 'Refresh',
+                onPressed: _isLoading ? null : _loadData,
+              ),
+            ],
+          ),
+          Expanded(child: body),
+        ],
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Safe Journey'),
-        backgroundColor: colorScheme.primary,
-        foregroundColor: colorScheme.onPrimary,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
@@ -410,40 +472,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
           ),
         ],
       ),
-      body: SafeArea(
-        child: _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : RefreshIndicator(
-                onRefresh: _loadData,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(20.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (_errorMessage != null) ...[
-                        MaterialBanner(
-                          content: Text(_errorMessage!),
-                          actions: [
-                            TextButton(
-                              onPressed: _loadData,
-                              child: const Text('Retry'),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 16),
-                      ],
-                      if (_activeJourney != null && _activeJourney!.isOngoing)
-                        _buildActiveJourneyCard(_activeJourney!, theme, colorScheme)
-                      else
-                        _buildStartJourneyCard(theme, colorScheme),
-                      const SizedBox(height: 24),
-                      _buildHistorySection(theme, colorScheme),
-                    ],
-                  ),
-                ),
-              ),
-      ),
+      body: body,
     );
   }
 

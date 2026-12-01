@@ -10,6 +10,7 @@ import 'screens/login_screen.dart';
 import 'services/auth_service.dart';
 import 'services/notification_service.dart';
 import 'services/token_storage.dart';
+import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -311,13 +312,7 @@ class _SafeCircleAppState extends State<SafeCircleApp> {
       navigatorKey: _navigatorKey,
       title: 'SafeCircle',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF7B2D8B),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-      ),
+      theme: SafeCircleTheme.light(),
       home: _isCheckingAuth
           ? const Scaffold(
               body: Center(

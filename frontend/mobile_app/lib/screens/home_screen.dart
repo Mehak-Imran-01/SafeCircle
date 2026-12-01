@@ -10,15 +10,18 @@ import '../services/journey_service.dart';
 import '../services/location_service.dart';
 import '../services/notification_service.dart';
 import '../services/token_storage.dart';
+import '../theme/app_theme.dart';
 import '../widgets/journey_status_banner.dart';
-import '../widgets/location_card.dart';
+import '../widgets/quick_action_card.dart';
 import '../widgets/sos_button.dart';
-import '../widgets/trusted_contacts_card.dart';
-import 'login_screen.dart';
+import 'activity_screen.dart';
+import 'location_screen.dart';
+import 'profile_screen.dart';
 import 'safe_journey_screen.dart';
+import 'trusted_contacts_screen.dart';
 
-/// Main screen displaying user profile, active SOS controls,
-/// trusted contacts management, and real-time GPS location.
+/// Authenticated root navigation shell featuring a persistent 4-tab bottom
+/// navigation bar (Home, Journey, Contacts, Activity) and top-right Profile access.
 class HomeScreen extends StatefulWidget {
   final User user;
   final AuthService authService;
@@ -51,8 +54,10 @@ class _HomeScreenState extends State<HomeScreen> {
   late final EmergencyService _emergencyService;
   late final JourneyService _journeyService;
 
+  int _currentTabIndex = 0;
   Emergency? _activeEmergency;
   Journey? _activeJourney;
+  int? _contactsCount;
   bool _isCheckingEmergency = false;
 
   @override
@@ -66,25 +71,14 @@ class _HomeScreenState extends State<HomeScreen> {
     _journeyService = widget.journeyService ??
         JourneyService(baseUrl: widget.authService.baseUrl);
 
-    _checkActiveEmergency();
-    _checkActiveJourney();
+    _refreshSafetySummary();
   }
 
-  /// Checks if the user currently has an active or overdue Safe Journey.
-  Future<void> _checkActiveJourney() async {
-    try {
-      final token = await widget.tokenStorage.getToken();
-      if (token != null && token.isNotEmpty) {
-        final active = await _journeyService.getActiveJourney(token);
-        if (mounted) {
-          setState(() {
-            _activeJourney = active;
-          });
-        }
-      }
-    } catch (e) {
-      debugPrint('[Journey] Note: Active journey check returned: $e');
-    }
+  Future<void> _refreshSafetySummary() async {
+    await Future.wait([
+      _checkActiveEmergency(),
+      _checkActiveJourney(),
+    ]);
   }
 
   /// Checks if the user already has an active emergency upon opening the home screen.
@@ -109,221 +103,331 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _handleLogout(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Log Out'),
-        content: const Text('Are you sure you want to log out of SafeCircle?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Log Out'),
-          ),
-        ],
+  /// Checks if the user currently has an active or overdue Safe Journey.
+  Future<void> _checkActiveJourney() async {
+    try {
+      final token = await widget.tokenStorage.getToken();
+      if (token != null && token.isNotEmpty) {
+        final active = await _journeyService.getActiveJourney(token);
+        if (mounted) {
+          setState(() {
+            _activeJourney = active;
+          });
+        }
+      }
+    } catch (e) {
+      debugPrint('[Journey] Note: Active journey check returned: $e');
+    }
+  }
+
+  void _selectTab(int index) {
+    if (_currentTabIndex == index) return;
+    setState(() => _currentTabIndex = index);
+  }
+
+  void _openLocationScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LocationScreen(locationService: _locationService),
       ),
     );
+  }
 
-    if (confirmed == true) {
-      // Attempt to unregister device token before clearing JWT
-      try {
-        final jwt = await widget.tokenStorage.getToken();
-        final fcmToken = await widget.notificationService?.getToken();
-        if (jwt != null && fcmToken != null && fcmToken.isNotEmpty) {
-          debugPrint('[FCM] Unregistering device token on logout...');
-          await widget.authService
-              .unregisterDeviceToken(fcmToken: fcmToken, jwtToken: jwt)
-              .timeout(const Duration(seconds: 4));
-          debugPrint('[FCM] Device token unregistered successfully on logout.');
-        }
-      } catch (e) {
-        debugPrint('[FCM] Note: Device token unregistration skipped or failed: $e');
-      } finally {
-        await widget.tokenStorage.deleteToken();
-      }
-
-      if (!context.mounted) return;
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(
-          builder: (_) => LoginScreen(
-            authService: widget.authService,
-            tokenStorage: widget.tokenStorage,
-            notificationService: widget.notificationService,
-          ),
+  void _openProfileScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ProfileScreen(
+          user: widget.user,
+          authService: widget.authService,
+          tokenStorage: widget.tokenStorage,
+          notificationService: widget.notificationService,
+          locationService: _locationService,
+          onOpenLocation: _openLocationScreen,
         ),
-        (route) => false,
-      );
-    }
+      ),
+    );
+  }
+
+  String _timeGreeting() {
+    final hour = DateTime.now().hour;
+    if (hour < 12) return 'Good morning';
+    if (hour < 17) return 'Good afternoon';
+    return 'Good evening';
   }
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: _currentTabIndex == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _currentTabIndex != 0) {
+          setState(() => _currentTabIndex = 0);
+        }
+      },
+      child: Scaffold(
+        body: IndexedStack(
+          index: _currentTabIndex,
+          children: [
+            _buildHomeTab(context),
+            SafeJourneyScreen(
+              journeyService: _journeyService,
+              locationService: _locationService,
+              tokenStorage: widget.tokenStorage,
+              initialActiveJourney: _activeJourney,
+              embedded: true,
+              onActiveJourneyChanged: (journey) {
+                if (mounted) setState(() => _activeJourney = journey);
+              },
+            ),
+            TrustedContactsScreen(
+              contactsService: _contactsService,
+              tokenStorage: widget.tokenStorage,
+              embedded: true,
+              onContactsCountChanged: (count) {
+                if (mounted) setState(() => _contactsCount = count);
+              },
+            ),
+            ActivityScreen(
+              emergencyService: _emergencyService,
+              journeyService: _journeyService,
+              tokenStorage: widget.tokenStorage,
+              embedded: true,
+            ),
+          ],
+        ),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _currentTabIndex,
+          onDestinationSelected: _selectTab,
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home_rounded),
+              label: 'Home',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.directions_walk_outlined),
+              selectedIcon: Icon(Icons.directions_walk_rounded),
+              label: 'Journey',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.people_outline),
+              selectedIcon: Icon(Icons.people_rounded),
+              label: 'Contacts',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.history_outlined),
+              selectedIcon: Icon(Icons.history_rounded),
+              label: 'Activity',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHomeTab(BuildContext context) {
     final theme = Theme.of(context);
+    final firstName = widget.user.fullName.trim().split(RegExp(r'\s+')).first;
+    final initial = widget.user.fullName.isNotEmpty
+        ? widget.user.fullName[0].toUpperCase()
+        : 'U';
+
+    final hasEmergency = _activeEmergency != null;
+    final hasJourney = _activeJourney != null && _activeJourney!.isOngoing;
+    final journeyOverdue = _activeJourney?.isOverdue == true;
 
     return Scaffold(
-      backgroundColor: colorScheme.surface,
       appBar: AppBar(
-        backgroundColor: colorScheme.primary,
-        foregroundColor: colorScheme.onPrimary,
-        title: const Text('SafeCircle'),
-        centerTitle: true,
-        elevation: 0,
+        automaticallyImplyLeading: false,
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: SafeCircleTheme.softBlush,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.shield_rounded,
+                color: SafeCircleTheme.deepPlum,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Text('SafeCircle'),
+          ],
+        ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'Log Out',
-            onPressed: () => _handleLogout(context),
+          Padding(
+            padding: const EdgeInsets.only(right: 14),
+            child: IconButton(
+              onPressed: _openProfileScreen,
+              tooltip: 'Profile',
+              padding: EdgeInsets.zero,
+              icon: CircleAvatar(
+                radius: 19,
+                backgroundColor: SafeCircleTheme.softBlush,
+                child: Text(
+                  initial,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: SafeCircleTheme.deepPlum,
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ),
       body: SafeArea(
+        top: false,
         child: RefreshIndicator(
-          onRefresh: () async {
-            await _checkActiveEmergency();
-            await _checkActiveJourney();
-          },
+          onRefresh: _refreshSafetySummary,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 16.0),
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 28),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Authenticated User Welcome Card
-                Card(
-                  elevation: 1,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(
-                        color: colorScheme.outlineVariant.withAlpha(80)),
+                // Greeting & Status Header
+                Text(
+                  '${_timeGreeting()}, ${firstName.isNotEmpty ? firstName : 'Friend'}',
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: SafeCircleTheme.darkText,
+                    letterSpacing: -0.3,
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 26,
-                          backgroundColor: colorScheme.primaryContainer,
-                          child: Text(
-                            widget.user.fullName.isNotEmpty
-                                ? widget.user.fullName[0].toUpperCase()
-                                : 'U',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              color: colorScheme.onPrimaryContainer,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Welcome, ${widget.user.fullName}!',
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                widget.user.email,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                              Text(
-                                widget.user.phoneNumber,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        // Status badge (Safe / Emergency Active)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: _activeEmergency != null
-                                ? Colors.red.shade100
-                                : Colors.green.shade100,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _activeEmergency != null
-                                    ? Icons.warning_amber
-                                    : Icons.shield,
-                                size: 14,
-                                color: _activeEmergency != null
-                                    ? Colors.red.shade800
-                                    : Colors.green.shade800,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                _activeEmergency != null ? 'ALERT' : 'PROTECTED',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: _activeEmergency != null
-                                      ? Colors.red.shade800
-                                      : Colors.green.shade800,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  hasEmergency
+                      ? 'Emergency alert active — help is being notified.'
+                      : 'You are connected to your trusted safety circle.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: hasEmergency
+                        ? SafeCircleTheme.sosCrimson
+                        : SafeCircleTheme.mutedGrey,
+                    fontWeight:
+                        hasEmergency ? FontWeight.w600 : FontWeight.normal,
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Safety & Location Status Bar
+                _buildSafetyStatusBar(
+                  hasEmergency: hasEmergency,
+                  hasJourney: hasJourney,
+                  journeyOverdue: journeyOverdue,
+                ),
+                const SizedBox(height: 22),
+
+                // Prominent SOS Control Card
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 22,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(
+                      color: hasEmergency
+                          ? SafeCircleTheme.sosCrimson.withAlpha(110)
+                          : SafeCircleTheme.cardBorder,
                     ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: SafeCircleTheme.deepPlum.withAlpha(14),
+                        blurRadius: 20,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: Center(
+                    child: _isCheckingEmergency
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 40),
+                            child: CircularProgressIndicator(),
+                          )
+                        : SosButton(
+                            activeEmergency: _activeEmergency,
+                            emergencyService: _emergencyService,
+                            locationService: _locationService,
+                            tokenStorage: widget.tokenStorage,
+                            onEmergencyChanged: (emergency) {
+                              setState(() => _activeEmergency = emergency);
+                            },
+                          ),
                   ),
                 ),
-                const SizedBox(height: 24),
 
-                // SOS Button / Active Emergency Banner
-                if (_isCheckingEmergency)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 20),
-                    child: CircularProgressIndicator(),
-                  )
-                else
-                  SosButton(
-                    activeEmergency: _activeEmergency,
-                    emergencyService: _emergencyService,
-                    locationService: _locationService,
-                    tokenStorage: widget.tokenStorage,
-                    onEmergencyChanged: (emergency) {
-                      setState(() {
-                        _activeEmergency = emergency;
-                      });
-                    },
+                // Active / Overdue Journey Contextual Strip
+                if (hasJourney) ...[
+                  const SizedBox(height: 16),
+                  _buildActiveJourneyBanner(
+                    _activeJourney!,
+                    journeyOverdue: journeyOverdue,
+                    theme: theme,
                   ),
+                ],
                 const SizedBox(height: 24),
 
-                // Trusted Contacts Section
-                TrustedContactsCard(
-                  contactsService: _contactsService,
-                  tokenStorage: widget.tokenStorage,
+                // Quick Actions Section
+                Text(
+                  'Quick Actions',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: SafeCircleTheme.darkText,
+                  ),
                 ),
-                const SizedBox(height: 20),
-
-                // Safe Journey Card
-                _buildSafeJourneyCard(context, theme, colorScheme),
-                const SizedBox(height: 20),
-
-                // GPS Live Location Card
-                LocationCard(
-                  locationService: _locationService,
+                const SizedBox(height: 12),
+                GridView.count(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 1.18,
+                  children: [
+                    QuickActionCard(
+                      icon: Icons.directions_walk_rounded,
+                      title: 'Safe Journey',
+                      subtitle: hasJourney
+                          ? _activeJourney!.destination
+                          : 'Share destination & ETA',
+                      accentColor: journeyOverdue
+                          ? SafeCircleTheme.sosCrimson
+                          : SafeCircleTheme.deepPlum,
+                      badgeText: hasJourney
+                          ? _activeJourney!.status.toBackendString()
+                          : null,
+                      onTap: () => _selectTab(1),
+                    ),
+                    QuickActionCard(
+                      icon: Icons.people_alt_rounded,
+                      title: 'Trusted Contacts',
+                      subtitle: 'Manage your emergency circle',
+                      accentColor: SafeCircleTheme.rosePink,
+                      badgeText:
+                          _contactsCount != null ? '$_contactsCount' : null,
+                      onTap: () => _selectTab(2),
+                    ),
+                    QuickActionCard(
+                      icon: Icons.my_location_rounded,
+                      title: 'My Location',
+                      subtitle: 'Check live GPS & accuracy',
+                      accentColor: SafeCircleTheme.safeTeal,
+                      onTap: _openLocationScreen,
+                    ),
+                    QuickActionCard(
+                      icon: Icons.history_rounded,
+                      title: 'Emergency History',
+                      subtitle: 'Alerts & journey log',
+                      accentColor: SafeCircleTheme.deepPlum,
+                      onTap: () => _selectTab(3),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 16),
               ],
             ),
           ),
@@ -332,107 +436,149 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildSafeJourneyCard(
-    BuildContext context,
-    ThemeData theme,
-    ColorScheme colorScheme,
-  ) {
-    final active = _activeJourney;
-    final hasOngoing = active != null && active.isOngoing;
-    final isOverdue = active?.isOverdue == true;
+  Widget _buildSafetyStatusBar({
+    required bool hasEmergency,
+    required bool hasJourney,
+    required bool journeyOverdue,
+  }) {
+    final Color statusColor;
+    final IconData statusIcon;
+    final String statusLabel;
 
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: isOverdue
-              ? Colors.red.shade300
-              : colorScheme.outlineVariant.withAlpha(80),
-        ),
+    if (hasEmergency) {
+      statusColor = SafeCircleTheme.sosCrimson;
+      statusIcon = Icons.warning_amber_rounded;
+      statusLabel = 'ALERT ACTIVE';
+    } else if (journeyOverdue) {
+      statusColor = SafeCircleTheme.sosCrimson;
+      statusIcon = Icons.schedule_rounded;
+      statusLabel = 'JOURNEY OVERDUE';
+    } else if (hasJourney) {
+      statusColor = SafeCircleTheme.deepPlum;
+      statusIcon = Icons.directions_walk_rounded;
+      statusLabel = 'JOURNEY MONITORED';
+    } else {
+      statusColor = SafeCircleTheme.safeTeal;
+      statusIcon = Icons.verified_user_outlined;
+      statusLabel = 'PROTECTED';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: SafeCircleTheme.cardBorder),
       ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: () async {
-          await Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => SafeJourneyScreen(
-                journeyService: _journeyService,
-                locationService: _locationService,
-                tokenStorage: widget.tokenStorage,
-                initialActiveJourney: active,
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: statusColor.withAlpha(24),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(statusIcon, size: 15, color: statusColor),
+                const SizedBox(width: 5),
+                Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          InkWell(
+            onTap: _openLocationScreen,
+            borderRadius: BorderRadius.circular(8),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.gps_fixed,
+                    size: 15,
+                    color: SafeCircleTheme.deepPlum,
+                  ),
+                  SizedBox(width: 5),
+                  Text(
+                    'GPS Ready',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: SafeCircleTheme.deepPlum,
+                    ),
+                  ),
+                ],
               ),
             ),
-          );
-          await _checkActiveJourney();
-        },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActiveJourneyBanner(
+    Journey journey, {
+    required bool journeyOverdue,
+    required ThemeData theme,
+  }) {
+    final accent = journeyOverdue
+        ? SafeCircleTheme.sosCrimson
+        : SafeCircleTheme.deepPlum;
+
+    return Material(
+      color: journeyOverdue ? Colors.red.shade50 : SafeCircleTheme.softBlush,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => _selectTab(1),
         child: Padding(
-          padding: const EdgeInsets.all(16.0),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 22,
-                backgroundColor: isOverdue
-                    ? Colors.red.shade100
-                    : colorScheme.primaryContainer,
-                child: Icon(
-                  isOverdue ? Icons.warning_amber_rounded : Icons.directions_walk,
-                  color: isOverdue
-                      ? Colors.red.shade900
-                      : colorScheme.onPrimaryContainer,
-                ),
+              Icon(
+                journeyOverdue
+                    ? Icons.warning_amber_rounded
+                    : Icons.directions_walk_rounded,
+                color: accent,
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Safe Journey',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
+                      journeyOverdue
+                          ? 'Journey Overdue: ${journey.destination}'
+                          : 'Active Journey: ${journey.destination}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: accent,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      hasOngoing
-                          ? '${active.destination} • ETA ${formatJourneyDateTime(active.expectedArrivalTime)}'
-                          : 'Share your destination & ETA with trusted contacts',
+                      'ETA ${formatJourneyDateTime(journey.expectedArrivalTime)} • Tap to confirm safe arrival',
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: isOverdue
-                            ? Colors.red.shade800
-                            : colorScheme.onSurfaceVariant,
-                        fontWeight:
-                            isOverdue ? FontWeight.w600 : FontWeight.normal,
+                        color: SafeCircleTheme.darkText,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (hasOngoing) ...[
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: isOverdue
-                        ? Colors.red.shade100
-                        : Colors.deepPurple.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    active.status.toBackendString(),
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: isOverdue
-                          ? Colors.red.shade900
-                          : Colors.deepPurple,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-              ],
-              const Icon(Icons.chevron_right),
+              Icon(Icons.chevron_right, color: accent),
             ],
           ),
         ),

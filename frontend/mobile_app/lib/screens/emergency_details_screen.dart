@@ -251,8 +251,12 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Emergency Details'),
-        backgroundColor: colorScheme.errorContainer,
-        foregroundColor: colorScheme.onErrorContainer,
+        backgroundColor: _emergency?.status == EmergencyStatus.cancelled
+            ? null
+            : colorScheme.errorContainer,
+        foregroundColor: _emergency?.status == EmergencyStatus.cancelled
+            ? null
+            : colorScheme.onErrorContainer,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),

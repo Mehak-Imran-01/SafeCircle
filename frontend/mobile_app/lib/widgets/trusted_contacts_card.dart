@@ -10,11 +10,13 @@ import '../services/token_storage.dart';
 class TrustedContactsCard extends StatefulWidget {
   final ContactsService contactsService;
   final TokenStorage tokenStorage;
+  final ValueChanged<int>? onCountChanged;
 
   const TrustedContactsCard({
     super.key,
     required this.contactsService,
     required this.tokenStorage,
+    this.onCountChanged,
   });
 
   @override
@@ -50,6 +52,7 @@ class _TrustedContactsCardState extends State<TrustedContactsCard> {
         _contacts = list;
         _isLoading = false;
       });
+      widget.onCountChanged?.call(list.length);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -199,6 +202,7 @@ class _TrustedContactsCardState extends State<TrustedContactsCard> {
                             setState(() {
                               _contacts.insert(0, created);
                             });
+                            widget.onCountChanged?.call(_contacts.length);
                           }
 
                           if (dialogCtx.mounted) {
@@ -284,6 +288,7 @@ class _TrustedContactsCardState extends State<TrustedContactsCard> {
       setState(() {
         _contacts.removeWhere((c) => c.id == contact.id);
       });
+      widget.onCountChanged?.call(_contacts.length);
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

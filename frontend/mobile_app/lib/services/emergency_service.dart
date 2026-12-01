@@ -104,6 +104,43 @@ class EmergencyService {
     }
   }
 
+  /// Retrieves the authenticated user's emergency history.
+  /// Matches GET /api/v1/emergencies/
+  Future<List<Emergency>> listEmergencies(
+    String token, {
+    int limit = 20,
+    int offset = 0,
+  }) async {
+    final uri = Uri.parse('$baseUrl/emergencies?limit=$limit&offset=$offset');
+
+    try {
+      final response = await _client
+          .get(uri, headers: _headers(token))
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body) as List<dynamic>;
+        return decoded
+            .map((item) => Emergency.fromJson(item as Map<String, dynamic>))
+            .toList();
+      } else {
+        throw _parseError(response);
+      }
+    } on SocketException catch (_) {
+      throw const ApiException(
+        'Cannot connect to SafeCircle server to load emergency history.',
+      );
+    } on TimeoutException catch (_) {
+      throw const ApiException(
+        'Connection timed out while loading emergency history.',
+      );
+    } on http.ClientException catch (e) {
+      throw ApiException(
+        'Network error loading emergency history: ${e.message}',
+      );
+    }
+  }
+
   /// Cancels an active emergency belonging to the current user.
   /// Matches PATCH /api/v1/emergencies/{emergency_id}/cancel
   Future<Emergency> cancelEmergency({

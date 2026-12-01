@@ -192,8 +192,6 @@ class _JourneyDetailsScreenState extends State<JourneyDetailsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Journey Details'),
-        backgroundColor: colorScheme.primary,
-        foregroundColor: colorScheme.onPrimary,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),

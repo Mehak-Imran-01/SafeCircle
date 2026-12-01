@@ -5,7 +5,9 @@ import 'package:safecircle/main.dart';
 import 'package:safecircle/models/auth_token.dart';
 import 'package:safecircle/models/user.dart';
 import 'package:safecircle/screens/home_screen.dart';
+import 'package:safecircle/screens/location_screen.dart';
 import 'package:safecircle/screens/login_screen.dart';
+import 'package:safecircle/screens/profile_screen.dart';
 import 'package:safecircle/services/auth_service.dart';
 import 'package:safecircle/services/notification_service.dart';
 import 'package:safecircle/services/token_storage.dart';
@@ -152,7 +154,8 @@ void main() {
     expect(find.text('Sign Up'), findsOneWidget);
   });
 
-  testWidgets('HomeScreen displays authenticated user name and LocationCard',
+  testWidgets(
+      'HomeScreen displays authenticated user greeting and opens LocationScreen',
       (WidgetTester tester) async {
     final user = User(
       id: 'uuid-1234',
@@ -176,12 +179,18 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // Verify HomeScreen and authenticated user welcome
+    // Verify redesigned HomeScreen greeting, status, and Quick Actions
     expect(find.byType(HomeScreen), findsOneWidget);
-    expect(find.text('Welcome, Jane Doe!'), findsOneWidget);
-    expect(find.text('jane@safecircle.app'), findsOneWidget);
+    expect(find.textContaining('Jane'), findsOneWidget);
+    expect(find.text('PROTECTED'), findsOneWidget);
+    expect(find.text('My Location'), findsOneWidget);
 
-    // Verify LocationCard remains integrated and displayed
+    // Navigate to My Location screen via quick action
+    await tester.ensureVisible(find.text('My Location'));
+    await tester.tap(find.text('My Location'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(LocationScreen), findsOneWidget);
     expect(find.byType(LocationCard), findsOneWidget);
     expect(find.text('SafeCircle Location'), findsOneWidget);
   });
@@ -247,8 +256,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Tap Logout button in AppBar
-    await tester.tap(find.byIcon(Icons.logout));
+    // Open ProfileScreen via top-right Profile button, then tap Log Out
+    await tester.tap(find.byTooltip('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileScreen), findsOneWidget);
+
+    final logoutBtn = find.text('Log Out');
+    await tester.ensureVisible(logoutBtn);
+    await tester.tap(logoutBtn);
     await tester.pumpAndSettle();
 
     // Confirm logout dialog
@@ -293,8 +308,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Tap Logout button in AppBar
-    await tester.tap(find.byIcon(Icons.logout));
+    // Open ProfileScreen via top-right Profile button, then tap Log Out
+    await tester.tap(find.byTooltip('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileScreen), findsOneWidget);
+
+    final logoutBtn = find.text('Log Out');
+    await tester.ensureVisible(logoutBtn);
+    await tester.tap(logoutBtn);
     await tester.pumpAndSettle();
 
     // Confirm logout dialog

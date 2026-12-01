@@ -174,7 +174,7 @@ void main() {
     updatedAt: DateTime.now(),
   );
 
-  testWidgets('HomeScreen renders SOS button, Contacts card, and Location card',
+  testWidgets('HomeScreen renders SOS button, quick actions, and Contacts tab',
       (WidgetTester tester) async {
     final tokenStorage = MockTokenStorage();
     final contactsService = MockContactsService();
@@ -195,11 +195,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Verify all key sections exist
-    expect(find.text('Welcome, Sarah Connor!'), findsOneWidget);
+    // Verify uncluttered Home tab elements
+    expect(find.textContaining('Sarah'), findsOneWidget);
     expect(find.text('PROTECTED'), findsOneWidget);
     expect(find.byType(SosButton), findsOneWidget);
     expect(find.text('SOS'), findsOneWidget);
+    expect(find.text('Safe Journey'), findsOneWidget);
+    expect(find.text('Trusted Contacts'), findsOneWidget);
+    expect(find.text('My Location'), findsOneWidget);
+    expect(find.text('Emergency History'), findsOneWidget);
+
+    // Switch to Contacts tab via bottom navigation bar
+    await tester.tap(find.text('Contacts'));
+    await tester.pumpAndSettle();
     expect(find.byType(TrustedContactsCard), findsOneWidget);
     expect(find.text('Trusted Circle'), findsOneWidget);
   });
@@ -341,10 +349,11 @@ void main() {
 
     // Verify active emergency UI is visible
     expect(find.text('EMERGENCY ACTIVE'), findsOneWidget);
-    expect(find.text('ALERT'), findsOneWidget);
+    expect(find.text('ALERT ACTIVE'), findsOneWidget);
     expect(find.text("I AM SAFE — CANCEL SOS"), findsOneWidget);
 
     // Tap Cancel SOS button
+    await tester.ensureVisible(find.text("I AM SAFE — CANCEL SOS"));
     await tester.tap(find.text("I AM SAFE — CANCEL SOS"));
     await tester.pumpAndSettle();
 
