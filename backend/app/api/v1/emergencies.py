@@ -1,17 +1,23 @@
+import re
 from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
 from app.models.emergency import Emergency, EmergencyStatus
+from app.models.trusted_contact import TrustedContact
 from app.models.user import User
 from app.schemas.emergency import (
     EmergencyCreate,
     EmergencyResponse,
 )
-from app.services.sos_notification_service import notify_trusted_contacts_of_sos
+from app.services.sos_notification_service import (
+    notify_trusted_contacts_of_cancellation,
+    notify_trusted_contacts_of_sos,
+)
 
 router = APIRouter(tags=["Emergencies / SOS"])
 
@@ -145,6 +151,7 @@ async def get_emergency_history(
 )
 async def cancel_emergency(
     emergency_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> EmergencyResponse:
@@ -152,6 +159,7 @@ async def cancel_emergency(
 
     Returns HTTP 404 if the emergency is not found or does not belong to the user.
     Returns HTTP 400 if the emergency is already cancelled or resolved.
+    Dispatches FCM cancellation notifications to trusted contacts in the background.
     """
     stmt = select(Emergency).where(
         Emergency.id == emergency_id,
@@ -175,4 +183,90 @@ async def cancel_emergency(
     emergency.status = EmergencyStatus.CANCELLED.value
     await db.commit()
     await db.refresh(emergency)
-    return EmergencyResponse.model_validate(emergency)
+
+    # Enqueue background notification to notify same trusted contacts of cancellation
+    background_tasks.add_task(
+        notify_trusted_contacts_of_cancellation,
+        sender_id=current_user.id,
+        sender_full_name=current_user.full_name,
+        sender_phone=current_user.phone_number,
+        emergency_id=emergency.id,
+    )
+
+    resp = EmergencyResponse.model_validate(emergency)
+    resp.sender_name = current_user.full_name
+    return resp
+
+
+def _normalize_phone(phone: str) -> str:
+    """Strip all non-digit characters for robust phone comparison."""
+    return re.sub(r"\D", "", phone) if phone else ""
+
+
+@router.get(
+    "/{emergency_id}",
+    response_model=EmergencyResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get emergency details by ID",
+)
+@router.get(
+    "/{emergency_id}/shared",
+    response_model=EmergencyResponse,
+    status_code=status.HTTP_200_OK,
+    include_in_schema=False,
+)
+async def get_emergency_details(
+    emergency_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> EmergencyResponse:
+    """Allows the emergency owner OR an authorized trusted contact to view emergency details.
+
+    Authorization rules:
+    * If current_user owns the emergency -> 200 OK.
+    * Otherwise, current_user must appear in the sender's trusted contacts list
+      (matching by normalized phone number). Any other caller receives 403 Forbidden.
+
+    The receiver stays logged in to their own account; credentials are never exposed.
+    """
+    stmt = (
+        select(Emergency)
+        .options(selectinload(Emergency.user))
+        .where(Emergency.id == emergency_id)
+    )
+    result = await db.execute(stmt)
+    emergency = result.scalar_one_or_none()
+    if not emergency:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Emergency not found.",
+        )
+
+    # If requester is not the sender, verify they are in sender's trusted contacts
+    if emergency.user_id != current_user.id:
+        stmt_contacts = select(TrustedContact).where(
+            TrustedContact.user_id == emergency.user_id
+        )
+        res_contacts = await db.execute(stmt_contacts)
+        contacts = res_contacts.scalars().all()
+
+        user_phone_norm = _normalize_phone(current_user.phone_number)
+        is_trusted = (
+            any(_normalize_phone(c.phone_number) == user_phone_norm for c in contacts)
+            if user_phone_norm
+            else False
+        )
+
+        if not is_trusted:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to view this emergency.",
+            )
+
+    resp = EmergencyResponse.model_validate(emergency)
+    if emergency.user:
+        resp.sender_name = emergency.user.full_name
+    elif emergency.user_id == current_user.id:
+        resp.sender_name = current_user.full_name
+
+    return resp

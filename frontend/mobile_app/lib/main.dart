@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 
 import 'firebase_options.dart';
 import 'models/user.dart';
+import 'screens/emergency_details_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/journey_details_screen.dart';
 import 'screens/login_screen.dart';
 import 'services/auth_service.dart';
 import 'services/notification_service.dart';
@@ -57,6 +59,8 @@ class SafeCircleApp extends StatefulWidget {
 }
 
 class _SafeCircleAppState extends State<SafeCircleApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
   late final AuthService _authService;
   late final TokenStorage _tokenStorage;
   late final NotificationService _notificationService;
@@ -71,6 +75,7 @@ class _SafeCircleAppState extends State<SafeCircleApp> {
     _tokenStorage = widget.tokenStorage ?? const TokenStorage();
     _notificationService = widget.notificationService ?? NotificationService();
     _setupTokenRefresh();
+    _setupNotificationHandlers();
     _checkInitialAuth();
   }
 
@@ -78,6 +83,163 @@ class _SafeCircleAppState extends State<SafeCircleApp> {
   void dispose() {
     _notificationService.dispose();
     super.dispose();
+  }
+
+  /// Configures push notification listeners for background taps, app launches, and foreground alerts.
+  void _setupNotificationHandlers() {
+    _notificationService.setupMessageHandlers(
+      onEmergencyNotification: _handleEmergencyNotification,
+      onJourneyNotification: _handleJourneyNotification,
+      onForegroundMessage: _handleForegroundNotification,
+    );
+  }
+
+  /// Navigates to [JourneyDetailsScreen] when a Safe Journey notification is tapped.
+  void _handleJourneyNotification(Map<String, dynamic> data) {
+    final journeyId = data['journey_id']?.toString();
+    if (journeyId == null || journeyId.isEmpty) {
+      debugPrint('[FCM] Received journey notification without journey_id');
+      return;
+    }
+
+    final senderName = data['sender_name']?.toString();
+    final destination = data['destination']?.toString();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _navigatorKey.currentState?.push(
+        MaterialPageRoute(
+          builder: (_) => JourneyDetailsScreen(
+            journeyId: journeyId,
+            initialSenderName: senderName,
+            initialDestination: destination,
+            tokenStorage: _tokenStorage,
+          ),
+        ),
+      );
+    });
+  }
+
+  /// Navigates to [EmergencyDetailsScreen] when an SOS alert notification is tapped.
+  void _handleEmergencyNotification(Map<String, dynamic> data) {
+    final emergencyId = data['emergency_id']?.toString();
+    if (emergencyId == null || emergencyId.isEmpty) {
+      debugPrint('[FCM] Received notification data without emergency_id');
+      return;
+    }
+
+    final senderName = data['sender_name']?.toString();
+    final latStr = data['latitude']?.toString();
+    final lonStr = data['longitude']?.toString();
+    final lat = latStr != null ? double.tryParse(latStr) : null;
+    final lon = lonStr != null ? double.tryParse(lonStr) : null;
+
+    debugPrint('[FCM] Navigating to EmergencyDetailsScreen for id=$emergencyId');
+
+    // Use addPostFrameCallback to ensure Navigator state is ready
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _navigatorKey.currentState?.push(
+        MaterialPageRoute(
+          builder: (_) => EmergencyDetailsScreen(
+            emergencyId: emergencyId,
+            initialSenderName: senderName,
+            initialLatitude: lat,
+            initialLongitude: lon,
+            tokenStorage: _tokenStorage,
+          ),
+        ),
+      );
+    });
+  }
+
+  /// Displays an in-app notification banner when an alert or cancellation arrives in the foreground.
+  void _handleForegroundNotification(dynamic message) {
+    final context = _navigatorKey.currentContext;
+    if (context == null) return;
+
+    final notification = message.notification;
+    final title = notification?.title ?? 'SafeCircle Alert';
+    final body = notification?.body ?? 'An emergency status update was received.';
+    final data = message.data as Map<String, dynamic>? ?? {};
+    final eventType = data['event_type']?.toString();
+    final isJourneyEvent =
+        (data['journey_id']?.toString().isNotEmpty ?? false) ||
+            (eventType != null && eventType.startsWith('journey_'));
+    final isCancelled = eventType == 'emergency_cancelled';
+    final isJourneyOverdue = eventType == 'journey_overdue';
+    final isJourneyCompleted = eventType == 'journey_completed';
+    final isJourneyCancelled = eventType == 'journey_cancelled';
+
+    Color bannerColor = Colors.red.shade900;
+    IconData bannerIcon = Icons.warning_amber_rounded;
+    if (isJourneyEvent) {
+      if (isJourneyOverdue) {
+        bannerColor = Colors.red.shade900;
+        bannerIcon = Icons.warning_amber_rounded;
+      } else if (isJourneyCompleted) {
+        bannerColor = Colors.teal.shade800;
+        bannerIcon = Icons.check_circle_outline;
+      } else if (isJourneyCancelled) {
+        bannerColor = Colors.blueGrey.shade700;
+        bannerIcon = Icons.cancel_outlined;
+      } else {
+        bannerColor = Colors.deepPurple.shade700;
+        bannerIcon = Icons.directions_walk;
+      }
+    } else if (isCancelled) {
+      bannerColor = Colors.teal.shade800;
+      bannerIcon = Icons.check_circle_outline;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: bannerColor,
+        duration: const Duration(seconds: 8),
+        behavior: SnackBarBehavior.floating,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  bannerIcon,
+                  color: Colors.white,
+                  size: 22,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              body,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ],
+        ),
+        action: SnackBarAction(
+          label: isJourneyEvent || isCancelled ? 'VIEW' : 'VIEW ALERT',
+          textColor:
+              isJourneyEvent || isCancelled ? Colors.white : Colors.amberAccent,
+          onPressed: () {
+            if (isJourneyEvent) {
+              _handleJourneyNotification(data);
+            } else {
+              _handleEmergencyNotification(data);
+            }
+          },
+        ),
+      ),
+    );
   }
 
   /// Sets up a listener for FCM token refreshes.
@@ -146,6 +308,7 @@ class _SafeCircleAppState extends State<SafeCircleApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'SafeCircle',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

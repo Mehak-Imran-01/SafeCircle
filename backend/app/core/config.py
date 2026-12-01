@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     # Firebase Admin / Cloud Messaging Configuration
     FIREBASE_CREDENTIALS_PATH: str | None = "secrets/firebase-service-account.json"
 
+    # Safe Journey Overdue Monitoring Configuration
+    ENABLE_JOURNEY_MONITOR: bool = True
+    JOURNEY_MONITOR_INTERVAL_SECONDS: int = 30
+
     @property
     def resolved_firebase_credentials_path(self) -> str | None:
         """Resolves FIREBASE_CREDENTIALS_PATH safely relative to the backend directory or CWD.

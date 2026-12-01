@@ -450,8 +450,135 @@ class TestNormalizePhone(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Top-level wrapper test for notify_trusted_contacts_of_sos
+# Top-level wrapper test for notify_trusted_contacts_of_sos and cancellation
 # ---------------------------------------------------------------------------
+
+class TestCancellationNotifications(unittest.TestCase):
+    """Tests for cancellation notification dispatch to trusted contacts."""
+
+    def test_cancellation_notification_sent_to_matching_trusted_contact(self):
+        """When an emergency is cancelled, trusted contacts receive an emergency_cancelled event."""
+        sender = _make_user(phone="+12025550100", full_name="Alice Test")
+        contact_user = _make_user(phone="+12025550101", full_name="Bob Contact")
+        contact = _make_contact(user_id=sender.id, phone="+12025550101")
+        device_token = _make_device_token(user_id=contact_user.id, token="fcm-token-bob")
+
+        db = _build_async_session(
+            contacts=[contact],
+            matched_users=[contact_user],
+            device_tokens=[device_token],
+        )
+
+        with patch.object(_sos_mod, "send_push_notifications") as mock_send:
+            mock_send.return_value = FakeNotificationResult(
+                total=1, success_count=1, failure_count=0
+            )
+
+            emergency_id = _make_uuid()
+            run_async(
+                _sos_mod._run_cancellation_notification(
+                    db=db,
+                    sender_id=sender.id,
+                    sender_full_name=sender.full_name,
+                    sender_phone=sender.phone_number,
+                    emergency_id=emergency_id,
+                )
+            )
+
+            mock_send.assert_called_once()
+            _, kwargs = mock_send.call_args
+            self.assertIn("fcm-token-bob", kwargs["tokens"])
+            self.assertIn("Cancelled", kwargs["title"])
+            self.assertEqual(kwargs["data"]["event_type"], "emergency_cancelled")
+            self.assertEqual(kwargs["data"]["emergency_id"], str(emergency_id))
+            self.assertEqual(kwargs["data"]["sender_name"], "Alice Test")
+
+    def test_cancellation_not_sent_to_sender(self):
+        """Sender should never receive a cancellation push notification for their own alert."""
+        sender = _make_user(phone="+12025550100", full_name="Alice Test")
+        contact = _make_contact(user_id=sender.id, phone="+12025550100")
+        sender_token = _make_device_token(user_id=sender.id, token="sender-token")
+
+        db = _build_async_session(
+            contacts=[contact],
+            matched_users=[],
+            device_tokens=[sender_token],
+        )
+
+        with patch.object(_sos_mod, "send_push_notifications") as mock_send:
+            run_async(
+                _sos_mod._run_cancellation_notification(
+                    db=db,
+                    sender_id=sender.id,
+                    sender_full_name=sender.full_name,
+                    sender_phone=sender.phone_number,
+                    emergency_id=_make_uuid(),
+                )
+            )
+            mock_send.assert_not_called()
+
+    def test_cancellation_fcm_failure_does_not_raise(self):
+        """Failure during FCM dispatch must not raise or propagate."""
+        sender = _make_user(phone="+12025550100")
+        contact_user = _make_user(phone="+12025550101")
+        contact = _make_contact(user_id=sender.id, phone="+12025550101")
+        token = _make_device_token(user_id=contact_user.id)
+
+        db = _build_async_session(
+            contacts=[contact],
+            matched_users=[contact_user],
+            device_tokens=[token],
+        )
+
+        with patch.object(
+            _sos_mod,
+            "send_push_notifications",
+            side_effect=RuntimeError("FCM network error"),
+        ):
+            try:
+                run_async(
+                    _sos_mod._run_cancellation_notification(
+                        db=db,
+                        sender_id=sender.id,
+                        sender_full_name="Alice",
+                        sender_phone="+12025550100",
+                        emergency_id=_make_uuid(),
+                    )
+                )
+            except Exception as exc:  # pragma: no cover
+                self.fail(f"_run_cancellation_notification raised unexpectedly: {exc}")
+
+    def test_cancellation_deduplicates_duplicate_tokens(self):
+        """Duplicate active device tokens must not result in duplicate push dispatches."""
+        sender = _make_user(phone="+12025550100", full_name="Alice Test")
+        contact_user = _make_user(phone="+12025550101", full_name="Bob Contact")
+        contact = _make_contact(user_id=sender.id, phone="+12025550101")
+        dup_token_1 = _make_device_token(user_id=contact_user.id, token="dup-token-1")
+        dup_token_2 = _make_device_token(user_id=contact_user.id, token="dup-token-1")
+
+        db = _build_async_session(
+            contacts=[contact],
+            matched_users=[contact_user],
+            device_tokens=[dup_token_1, dup_token_2],
+        )
+
+        with patch.object(_sos_mod, "send_push_notifications") as mock_send:
+            mock_send.return_value = FakeNotificationResult(
+                total=1, success_count=1, failure_count=0
+            )
+            run_async(
+                _sos_mod._run_cancellation_notification(
+                    db=db,
+                    sender_id=sender.id,
+                    sender_full_name=sender.full_name,
+                    sender_phone=sender.phone_number,
+                    emergency_id=_make_uuid(),
+                )
+            )
+            mock_send.assert_called_once()
+            _, kwargs = mock_send.call_args
+            self.assertEqual(kwargs["tokens"], ["dup-token-1"])
+
 
 class TestNotifyTrustedContactsWrapper(unittest.TestCase):
     """Tests for the public wrapper that opens its own session."""
@@ -475,6 +602,14 @@ class TestNotifyTrustedContactsWrapper(unittest.TestCase):
                         longitude=0.0,
                     )
                 )
+                run_async(
+                    _sos_mod.notify_trusted_contacts_of_cancellation(
+                        sender_id=_make_uuid(),
+                        sender_full_name="Test",
+                        sender_phone="+10000000000",
+                        emergency_id=_make_uuid(),
+                    )
+                )
             except Exception as exc:  # pragma: no cover
                 self.fail(f"Wrapper raised unexpectedly: {exc}")
 
@@ -491,6 +626,7 @@ if __name__ == "__main__":
     suite = unittest.TestSuite()
     suite.addTests(loader.loadTestsFromTestCase(TestNormalizePhone))
     suite.addTests(loader.loadTestsFromTestCase(TestSosNotificationService))
+    suite.addTests(loader.loadTestsFromTestCase(TestCancellationNotifications))
     suite.addTests(loader.loadTestsFromTestCase(TestNotifyTrustedContactsWrapper))
     runner = unittest.TextTestRunner(verbosity=2)
     result = runner.run(suite)

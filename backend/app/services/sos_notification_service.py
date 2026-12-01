@@ -88,28 +88,61 @@ async def notify_trusted_contacts_of_sos(
         )
 
 
+async def notify_trusted_contacts_of_cancellation(
+    *,
+    sender_id: uuid.UUID,
+    sender_full_name: str,
+    sender_phone: str,
+    emergency_id: uuid.UUID,
+) -> None:
+    """Identify registered trusted contacts of the sender and dispatch
+    FCM push notifications indicating that the SOS emergency has been cancelled.
+
+    Opens its own database session so it can safely run as a FastAPI
+    BackgroundTask after the cancellation transaction has been committed.
+
+    Design guarantees:
+    - The SOS sender is **never** notified.
+    - Dispatched only to the authorized trusted contacts.
+    - Delivery failures do not undo the database cancellation.
+    - All exceptions are caught and logged.
+    """
+    try:
+        async with async_session_factory() as db:
+            await _run_cancellation_notification(
+                db=db,
+                sender_id=sender_id,
+                sender_full_name=sender_full_name,
+                sender_phone=sender_phone,
+                emergency_id=emergency_id,
+            )
+    except Exception:
+        logger.exception(
+            "[SOS] Unexpected error in notify_trusted_contacts_of_cancellation "
+            "(emergency_id=%s)",
+            emergency_id,
+        )
+
+
 # ---------------------------------------------------------------------------
 # Internal implementation — separated so unit tests can call it directly
 # with an injected AsyncSession.
 # ---------------------------------------------------------------------------
 
-async def _run_notification(
+async def _resolve_trusted_contact_recipients(
     *,
     db: AsyncSession,
     sender_id: uuid.UUID,
-    sender_full_name: str,
     sender_phone: str,
-    emergency_id: uuid.UUID,
-    latitude: float,
-    longitude: float,
-) -> None:
-    """Core notification logic operating on the provided *db* session."""
+) -> tuple[list[str], list[DeviceToken], list[User]]:
+    """Identify registered trusted contacts of the sender and return their active tokens.
 
+    Returns:
+        (tokens, device_tokens, matched_users)
+    """
     sender_phone_norm = _normalize_phone(sender_phone)
 
-    # ------------------------------------------------------------------
     # Step 1: Load the sender's trusted contacts
-    # ------------------------------------------------------------------
     stmt = select(TrustedContact).where(TrustedContact.user_id == sender_id)
     result = await db.execute(stmt)
     contacts: list[TrustedContact] = list(result.scalars().all())
@@ -119,26 +152,15 @@ async def _run_notification(
             "[SOS] No trusted contacts for sender user_id=%s — skipping notifications.",
             sender_id,
         )
-        return
+        return [], [], []
 
     # Build a map: normalised_phone → TrustedContact
     contact_norm_map: dict[str, TrustedContact] = {
         _normalize_phone(c.phone_number): c for c in contacts
     }
 
-    # ------------------------------------------------------------------
-    # Step 2: Find registered SafeCircle users whose phone matches a
-    #          trusted contact and who are not the SOS sender.
-    #
-    # Strategy:
-    #   a) Try an exact-match DB query first (fast path).
-    #   b) Python-side normalised comparison as a safety net for format
-    #      differences (e.g. user stored "+1 202 555 0101" but contact
-    #      stored "+12025550101").
-    # ------------------------------------------------------------------
+    # Step 2: Find registered SafeCircle users whose phone matches a trusted contact
     contact_phone_raw_list = [c.phone_number for c in contacts]
-
-    # (a) Exact match query
     stmt2 = select(User).where(
         User.phone_number.in_(contact_phone_raw_list),
         User.id != sender_id,
@@ -147,8 +169,6 @@ async def _run_notification(
     result2 = await db.execute(stmt2)
     candidate_users: list[User] = list(result2.scalars().all())
 
-    # (b) Normalised-match filter — retains only users whose digit-stripped
-    #     phone appears in our contact map.
     matched_users: list[User] = [
         u
         for u in candidate_users
@@ -163,11 +183,9 @@ async def _run_notification(
             "— no FCM notifications sent.",
             sender_id,
         )
-        return
+        return [], [], []
 
-    # ------------------------------------------------------------------
     # Step 3: Retrieve active FCM device tokens for the matched users
-    # ------------------------------------------------------------------
     matched_user_ids = [u.id for u in matched_users]
     stmt3 = select(DeviceToken).where(
         DeviceToken.user_id.in_(matched_user_ids),
@@ -183,13 +201,33 @@ async def _run_notification(
             len(matched_users),
             sender_id,
         )
+        return [], [], matched_users
+
+    tokens = list(dict.fromkeys(dt.token for dt in device_tokens if dt.token))
+    return tokens, device_tokens, matched_users
+
+
+async def _run_notification(
+    *,
+    db: AsyncSession,
+    sender_id: uuid.UUID,
+    sender_full_name: str,
+    sender_phone: str,
+    emergency_id: uuid.UUID,
+    latitude: float,
+    longitude: float,
+) -> None:
+    """Core notification logic operating on the provided *db* session."""
+    tokens, device_tokens, matched_users = await _resolve_trusted_contact_recipients(
+        db=db,
+        sender_id=sender_id,
+        sender_phone=sender_phone,
+    )
+
+    if not tokens:
         return
 
-    tokens = [dt.token for dt in device_tokens]
-
-    # ------------------------------------------------------------------
-    # Step 4: Dispatch FCM push notifications
-    # ------------------------------------------------------------------
+    # Dispatch FCM push notifications
     try:
         notification_result = send_push_notifications(
             tokens=tokens,
@@ -220,25 +258,97 @@ async def _run_notification(
         notification_result.failure_count,
     )
 
-    # ------------------------------------------------------------------
-    # Step 5: Best-effort deactivation of invalid/unregistered FCM tokens
-    # ------------------------------------------------------------------
-    if notification_result.invalid_tokens:
-        invalid_set = set(notification_result.invalid_tokens)
-        deactivated = 0
-        for dt in device_tokens:
-            if dt.token in invalid_set:
-                dt.is_active = False
-                deactivated += 1
-        try:
-            await db.commit()
-            logger.info(
-                "[SOS] Deactivated %d invalid FCM token(s) in the database.",
-                deactivated,
-            )
-        except Exception:
-            logger.exception(
-                "[SOS] Failed to persist deactivation of invalid FCM tokens "
-                "(emergency_id=%s).",
-                emergency_id,
-            )
+    # Best-effort deactivation of invalid/unregistered FCM tokens
+    await _deactivate_invalid_tokens(
+        db=db,
+        device_tokens=device_tokens,
+        invalid_tokens=notification_result.invalid_tokens,
+        emergency_id=emergency_id,
+    )
+
+
+async def _run_cancellation_notification(
+    *,
+    db: AsyncSession,
+    sender_id: uuid.UUID,
+    sender_full_name: str,
+    sender_phone: str,
+    emergency_id: uuid.UUID,
+) -> None:
+    """Dispatches cancellation push notifications to trusted contacts."""
+    tokens, device_tokens, matched_users = await _resolve_trusted_contact_recipients(
+        db=db,
+        sender_id=sender_id,
+        sender_phone=sender_phone,
+    )
+
+    if not tokens:
+        return
+
+    # Dispatch FCM cancellation notifications
+    try:
+        notification_result = send_push_notifications(
+            tokens=tokens,
+            title="SafeCircle Alert Cancelled",
+            body=f"{sender_full_name} has cancelled their SOS emergency alert.",
+            data={
+                "emergency_id": str(emergency_id),
+                "event_type": "emergency_cancelled",
+                "sender_name": sender_full_name,
+            },
+        )
+    except Exception:
+        logger.exception(
+            "[SOS] Failed to send cancellation notifications for emergency_id=%s",
+            emergency_id,
+        )
+        return
+
+    logger.info(
+        "[SOS] Cancellation notifications dispatched for emergency_id=%s — "
+        "recipients=%d tokens=%d success=%d failure=%d",
+        emergency_id,
+        len(matched_users),
+        notification_result.total,
+        notification_result.success_count,
+        notification_result.failure_count,
+    )
+
+    # Best-effort deactivation of invalid/unregistered FCM tokens
+    await _deactivate_invalid_tokens(
+        db=db,
+        device_tokens=device_tokens,
+        invalid_tokens=notification_result.invalid_tokens,
+        emergency_id=emergency_id,
+    )
+
+
+async def _deactivate_invalid_tokens(
+    *,
+    db: AsyncSession,
+    device_tokens: list[DeviceToken],
+    invalid_tokens: list[str],
+    emergency_id: uuid.UUID,
+) -> None:
+    """Deactivate any FCM tokens reported as invalid by Firebase."""
+    if not invalid_tokens:
+        return
+
+    invalid_set = set(invalid_tokens)
+    deactivated = 0
+    for dt in device_tokens:
+        if dt.token in invalid_set:
+            dt.is_active = False
+            deactivated += 1
+    try:
+        await db.commit()
+        logger.info(
+            "[SOS] Deactivated %d invalid FCM token(s) in the database.",
+            deactivated,
+        )
+    except Exception:
+        logger.exception(
+            "[SOS] Failed to persist deactivation of invalid FCM tokens "
+            "(emergency_id=%s).",
+            emergency_id,
+        )

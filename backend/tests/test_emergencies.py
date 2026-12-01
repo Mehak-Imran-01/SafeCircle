@@ -287,6 +287,14 @@ def run_tests():
         # -------------------------------------------------------------
         # Test 7: Cancel Emergency -> 200
         # -------------------------------------------------------------
+        # Unauthenticated cancellation attempt -> 401
+        status_unauth, _ = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{emergency_1_id}/cancel",
+            method="PATCH",
+        )
+        assert status_unauth == 401, f"Expected 401 for unauthenticated cancel, got {status_unauth}"
+        print("[OK] Unauthenticated cancellation properly rejected with 401.")
+
         status, cancel_data = make_request(
             f"{BASE_URL}/api/v1/emergencies/{emergency_1_id}/cancel",
             method="PATCH",
@@ -294,7 +302,8 @@ def run_tests():
         )
         assert status == 200, f"Cancel emergency failed: {cancel_data}"
         assert cancel_data["status"] == "CANCELLED"
-        print(f"[OK] Emergency {emergency_1_id} successfully cancelled (status=CANCELLED).")
+        assert cancel_data["sender_name"] == "Alice SOSTester"
+        print(f"[OK] Emergency {emergency_1_id} successfully cancelled (status=CANCELLED, sender_name set).")
 
         # Verify active emergency now returns 404 for User A
         status, _ = make_request(
@@ -380,7 +389,123 @@ def run_tests():
         assert status == 200
 
         # -------------------------------------------------------------
-        # Test 10: Regression Check - Health, Auth, Contacts
+        # Test 10: GET /{emergency_id}/shared — receiver access control
+        # -------------------------------------------------------------
+        # Setup: User A creates a fresh emergency (both prior ones are CANCELLED)
+        status, shared_sos = make_request(
+            f"{BASE_URL}/api/v1/emergencies/",
+            method="POST",
+            data={
+                "latitude": 51.5074,
+                "longitude": -0.1278,
+                "location_accuracy": 8.0,
+                "emergency_message": "Shared endpoint test.",
+            },
+            token=token_a,
+        )
+        assert status == 201, f"Failed to create emergency for shared test: {shared_sos}"
+        shared_emergency_id = shared_sos["id"]
+        print(f"[OK] Created emergency {shared_emergency_id} for /shared endpoint tests.")
+
+        # 10a. Owner (User A) can access via /shared and /{id}
+        status, shared_data_owner = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}/shared",
+            token=token_a,
+        )
+        assert status == 200, f"Owner expected 200 on /shared, got {status}: {shared_data_owner}"
+        assert shared_data_owner["id"] == shared_emergency_id
+        assert shared_data_owner["sender_name"] == "Alice SOSTester"
+
+        status, direct_data_owner = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}",
+            token=token_a,
+        )
+        assert status == 200, f"Owner expected 200 on direct /{id}, got {status}: {direct_data_owner}"
+        assert direct_data_owner["id"] == shared_emergency_id
+        assert direct_data_owner["sender_name"] == "Alice SOSTester"
+        print("[OK] Emergency owner can access /shared and direct /{id} endpoints (200 with sender_name).")
+
+        # 10b. Non-trusted user (User B) gets 403 on both
+        status, shared_data_b_unauth = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}/shared",
+            token=token_b,
+        )
+        assert status == 403, f"Unrelated user expected 403 on /shared, got {status}: {shared_data_b_unauth}"
+        status, direct_data_b_unauth = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}",
+            token=token_b,
+        )
+        assert status == 403, f"Unrelated user expected 403 on /{id}, got {status}: {direct_data_b_unauth}"
+        print("[OK] Non-trusted user correctly blocked from emergency details endpoints (403).")
+
+        # 10c. Add User B as trusted contact of User A, then User B can access /shared and /{id}
+        status, contact_resp = make_request(
+            f"{BASE_URL}/api/v1/contacts/",
+            method="POST",
+            data={"name": "Bob TrustedForShared", "phone_number": "+12025550122"},
+            token=token_a,
+        )
+        assert status == 201, f"Failed to add User B as trusted contact: {contact_resp}"
+        shared_contact_id = contact_resp["id"]
+        print("[OK] User B added as trusted contact of User A.")
+
+        status, shared_data_b_auth = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}/shared",
+            token=token_b,
+        )
+        assert status == 200, f"Trusted contact expected 200 on /shared, got {status}: {shared_data_b_auth}"
+        assert shared_data_b_auth["id"] == shared_emergency_id
+        assert shared_data_b_auth["sender_name"] == "Alice SOSTester"
+
+        status, direct_data_b_auth = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}",
+            token=token_b,
+        )
+        assert status == 200, f"Trusted contact expected 200 on /{id}, got {status}: {direct_data_b_auth}"
+        assert direct_data_b_auth["sender_name"] == "Alice SOSTester"
+        print("[OK] Trusted contact (User B) can access /shared and /{id} endpoints (200 with sender_name).")
+
+        # Trusted contact (User B) still MUST NOT be able to cancel User A's emergency
+        status_cancel_b, _ = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}/cancel",
+            method="PATCH",
+            token=token_b,
+        )
+        assert status_cancel_b == 404, (
+            f"Trusted contact cancel expected 404, got {status_cancel_b}"
+        )
+        print("[OK] Authorized trusted contact (User B) cannot cancel sender's emergency (404).")
+
+        # 10d. Non-existent emergency → 404
+        fake_id = str(uuid.uuid4())
+        status, _ = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{fake_id}/shared",
+            token=token_a,
+        )
+        assert status == 404, f"Non-existent emergency expected 404, got {status}"
+        print("[OK] Non-existent emergency correctly returns 404.")
+
+        # 10e. Unauthenticated request → 401
+        status, _ = make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}/shared",
+        )
+        assert status == 401, f"Unauthenticated /shared expected 401, got {status}"
+        print("[OK] Unauthenticated /shared request correctly returns 401.")
+
+        # Cleanup: cancel and remove the trusted contact added for this test
+        make_request(
+            f"{BASE_URL}/api/v1/emergencies/{shared_emergency_id}/cancel",
+            method="PATCH",
+            token=token_a,
+        )
+        make_request(
+            f"{BASE_URL}/api/v1/contacts/{shared_contact_id}",
+            method="DELETE",
+            token=token_a,
+        )
+
+        # -------------------------------------------------------------
+        # Test 11: Regression Check - Health, Auth, Contacts
         # -------------------------------------------------------------
         status_root, _ = make_request(f"{BASE_URL}/")
         assert status_root == 200

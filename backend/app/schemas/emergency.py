@@ -52,3 +52,4 @@ class EmergencyResponse(BaseModel):
     emergency_message: str | None
     created_at: datetime
     updated_at: datetime
+    sender_name: str | None = None

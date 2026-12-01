@@ -10,6 +10,11 @@ from app.schemas.emergency import (
     EmergencyStatus,
     EmergencyStatusUpdate,
 )
+from app.schemas.journey import (
+    JourneyCreate,
+    JourneyResponse,
+    JourneyStatus,
+)
 from app.schemas.trusted_contact import (
     TrustedContactCreate,
     TrustedContactResponse,
@@ -36,6 +41,9 @@ __all__ = [
     "EmergencyCreate",
     "EmergencyStatusUpdate",
     "EmergencyResponse",
+    "JourneyStatus",
+    "JourneyCreate",
+    "JourneyResponse",
     "DeviceTokenRegisterRequest",
     "DeviceTokenUnregisterRequest",
     "DeviceTokenResponse",

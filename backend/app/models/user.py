@@ -10,6 +10,7 @@ from app.db.base import Base
 if TYPE_CHECKING:
     from app.models.device_token import DeviceToken
     from app.models.emergency import Emergency
+    from app.models.journey import Journey
     from app.models.trusted_contact import TrustedContact
 
 
@@ -78,6 +79,12 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
         lazy="selectin",
+    )
+    journeys: Mapped[list["Journey"]] = orm_relationship(
+        "Journey",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        lazy="select",
     )
 
     def __repr__(self) -> str:

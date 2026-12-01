@@ -137,6 +137,10 @@ def send_push_notifications(
             token=token,
             notification=notification,
             data=safe_data,
+            android=messaging.AndroidConfig(priority="high"),
+            apns=messaging.APNSConfig(
+                headers={"apns-priority": "10"},
+            ),
         )
         for token in tokens
     ]
