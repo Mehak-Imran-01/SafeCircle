@@ -2,12 +2,15 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter_map/flutter_map.dart';
 
 import '../models/emergency.dart';
 import '../services/auth_service.dart';
 import '../services/emergency_service.dart';
+import '../services/geocoding_service.dart';
 import '../services/token_storage.dart';
+import '../widgets/safe_circle_map_view.dart';
+import 'emergency_map_screen.dart';
 
 /// Screen displayed when a trusted contact or sender views an SOS alert,
 /// including when tapping a push notification.
@@ -19,6 +22,8 @@ class EmergencyDetailsScreen extends StatefulWidget {
   final String? currentUserId;
   final EmergencyService? emergencyService;
   final TokenStorage? tokenStorage;
+  final GeocodingService? geocodingService;
+  final TileProvider? mapTileProvider;
 
   const EmergencyDetailsScreen({
     super.key,
@@ -29,6 +34,8 @@ class EmergencyDetailsScreen extends StatefulWidget {
     this.currentUserId,
     this.emergencyService,
     this.tokenStorage,
+    this.geocodingService,
+    this.mapTileProvider,
   });
 
   @override
@@ -38,19 +45,29 @@ class EmergencyDetailsScreen extends StatefulWidget {
 class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
   late final EmergencyService _emergencyService;
   late final TokenStorage _tokenStorage;
+  late final GeocodingService _geocodingService;
 
   Emergency? _emergency;
   String? _currentUserId;
   bool _isLoading = true;
   bool _isCancelling = false;
   String? _errorMessage;
+  String? _resolvedLocationName;
+  bool _isResolvingLocation = false;
+  double? _lastResolvedLat;
+  double? _lastResolvedLon;
 
   @override
   void initState() {
     super.initState();
     _emergencyService = widget.emergencyService ?? EmergencyService();
     _tokenStorage = widget.tokenStorage ?? const TokenStorage();
+    _geocodingService =
+        widget.geocodingService ?? NominatimGeocodingService();
     _currentUserId = widget.currentUserId;
+    if (isValidMapCoordinate(widget.initialLatitude, widget.initialLongitude)) {
+      _resolveLocationIfNeeded(widget.initialLatitude, widget.initialLongitude);
+    }
     _loadEmergencyDetails();
   }
 
@@ -104,6 +121,10 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
           _emergency = details;
           _isLoading = false;
         });
+        _resolveLocationIfNeeded(
+          details.latitude,
+          details.longitude,
+        );
       }
     } on ApiException catch (e) {
       if (mounted) {
@@ -193,33 +214,55 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
     }
   }
 
-  Future<void> _openMap(double latitude, double longitude) async {
-    final googleMapsUrl = Uri.parse(
-      'https://www.google.com/maps/search/?api=1&query=$latitude,$longitude',
-    );
-    final geoUrl = Uri.parse('geo:$latitude,$longitude?q=$latitude,$longitude');
+  Future<void> _resolveLocationIfNeeded(double? latitude, double? longitude) async {
+    if (!isValidMapCoordinate(latitude, longitude)) return;
+    if (_lastResolvedLat == latitude && _lastResolvedLon == longitude) return;
+
+    _lastResolvedLat = latitude;
+    _lastResolvedLon = longitude;
+
+    if (mounted) {
+      setState(() {
+        _isResolvingLocation = true;
+      });
+    }
 
     try {
-      if (await canLaunchUrl(googleMapsUrl)) {
-        await launchUrl(googleMapsUrl, mode: LaunchMode.externalApplication);
-      } else if (await canLaunchUrl(geoUrl)) {
-        await launchUrl(geoUrl, mode: LaunchMode.externalApplication);
-      } else {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not open map application on this device.'),
-          ),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error launching map: $e'),
-        ),
+      final address = await _geocodingService.reverseGeocode(
+        latitude!,
+        longitude!,
       );
+      if (!mounted) return;
+      setState(() {
+        _resolvedLocationName = address;
+        _isResolvingLocation = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isResolvingLocation = false;
+      });
     }
+  }
+
+  void _openInAppMap(double? latitude, double? longitude) {
+    final senderName = _emergency?.senderName ??
+        widget.initialSenderName ??
+        'SafeCircle Contact';
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => EmergencyMapScreen(
+          latitude: latitude,
+          longitude: longitude,
+          locationAccuracy: _emergency?.locationAccuracy,
+          senderName: senderName,
+          status: _emergency?.status,
+          timestamp: _emergency?.createdAt,
+          geocodingService: _geocodingService,
+          tileProvider: widget.mapTileProvider,
+        ),
+      ),
+    );
   }
 
   String _formatDateTime(DateTime dateTime) {
@@ -244,9 +287,7 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
         widget.initialLatitude != null && widget.initialLongitude != null;
     final latitude = _emergency?.latitude ?? widget.initialLatitude;
     final longitude = _emergency?.longitude ?? widget.initialLongitude;
-    final hasValidCoords = latitude != null &&
-        longitude != null &&
-        (latitude != 0.0 || longitude != 0.0);
+    final hasValidCoords = isValidMapCoordinate(latitude, longitude);
 
     return Scaffold(
       appBar: AppBar(
@@ -493,7 +534,7 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
                                     ),
                                     const SizedBox(width: 8),
                                     Text(
-                                      'GPS Location',
+                                      'Emergency Location',
                                       style:
                                           theme.textTheme.titleMedium?.copyWith(
                                         fontWeight: FontWeight.bold,
@@ -503,32 +544,44 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
                                 ),
                                 const SizedBox(height: 12),
                                 if (hasValidCoords) ...[
-                                  _buildDetailRow(
-                                    icon: Icons.my_location,
-                                    label: 'Latitude',
-                                    value: latitude.toStringAsFixed(6),
-                                    isMonospace: true,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  _buildDetailRow(
-                                    icon: Icons.explore_outlined,
-                                    label: 'Longitude',
-                                    value: longitude.toStringAsFixed(6),
-                                    isMonospace: true,
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Icon(
+                                        Icons.place_outlined,
+                                        size: 18,
+                                        color: colorScheme.primary,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          _isResolvingLocation
+                                              ? 'Resolving emergency address...'
+                                              : (_resolvedLocationName ??
+                                                  'Recorded SOS location available on map'),
+                                          style: theme.textTheme.bodyMedium
+                                              ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                   if (_emergency?.locationAccuracy != null &&
                                       _emergency!.locationAccuracy! > 0) ...[
-                                    const SizedBox(height: 8),
+                                    const SizedBox(height: 10),
                                     _buildDetailRow(
                                       icon: Icons.gps_fixed,
-                                      label: 'Accuracy',
+                                      label: 'GPS Accuracy',
                                       value:
                                           '±${_emergency!.locationAccuracy!.toStringAsFixed(1)} meters',
                                     ),
                                   ],
                                   const SizedBox(height: 18),
                                   FilledButton.icon(
-                                    onPressed: () => _openMap(latitude, longitude),
+                                    onPressed: () =>
+                                        _openInAppMap(latitude, longitude),
                                     style: FilledButton.styleFrom(
                                       backgroundColor: colorScheme.primary,
                                       foregroundColor: colorScheme.onPrimary,
@@ -542,7 +595,7 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
                                     ),
                                     icon: const Icon(Icons.map_outlined),
                                     label: const Text(
-                                      'Open in Map Application',
+                                      'View Emergency Location',
                                       style: TextStyle(
                                         fontSize: 16,
                                         fontWeight: FontWeight.bold,
@@ -557,7 +610,7 @@ class _EmergencyDetailsScreenState extends State<EmergencyDetailsScreen> {
                                       SizedBox(width: 8),
                                       Expanded(
                                         child: Text(
-                                          'Location coordinates not available for this alert.',
+                                          'Location was unavailable for this alert.',
                                           style: TextStyle(color: Colors.grey),
                                         ),
                                       ),

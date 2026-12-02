@@ -1,14 +1,47 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safecircle/screens/emergency_details_screen.dart';
+import 'package:safecircle/screens/emergency_map_screen.dart';
 import 'package:safecircle/services/emergency_service.dart';
+import 'package:safecircle/services/geocoding_service.dart';
 import 'package:safecircle/services/notification_service.dart';
 import 'package:safecircle/services/token_storage.dart';
+
+final Uint8List _kTransparentPng = Uint8List.fromList(<int>[
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+  0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+  0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+]);
+
+class _MemoryTileProvider extends TileProvider {
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
+    return MemoryImage(_kTransparentPng);
+  }
+}
+
+class _FakeGeocodingService implements GeocodingService {
+  final String? reverseAddress;
+  const _FakeGeocodingService({this.reverseAddress});
+
+  @override
+  Future<String?> reverseGeocode(double latitude, double longitude) async {
+    return reverseAddress;
+  }
+
+  @override
+  Future<List<GeocodedPlace>> searchPlaces(String query) async => const [];
+}
 
 String _makeTestJwt(String userId) {
   final header = base64Url.encode(utf8.encode('{"alg":"HS256","typ":"JWT"}'));
@@ -61,11 +94,15 @@ void main() {
             emergencyId: '9408fd6e-db41-4acb-9a92-21cdab0588fe',
             emergencyService: emergencyService,
             tokenStorage: const MockTokenStorage(),
+            geocodingService: const _FakeGeocodingService(
+              reverseAddress: 'Market St, SoMa, San Francisco',
+            ),
+            mapTileProvider: _MemoryTileProvider(),
           ),
         ),
       );
 
-      // Settle async fetch
+      // Settle async fetch and reverse geocode
       await tester.pumpAndSettle();
 
       // Verify header and status banner
@@ -79,13 +116,31 @@ void main() {
       // Verify emergency ID
       expect(find.text('9408fd6e-db41-4acb-9a92-21cdab0588fe'), findsOneWidget);
 
-      // Verify coordinates and accuracy
-      expect(find.text('37.774929'), findsOneWidget);
-      expect(find.text('-122.419416'), findsOneWidget);
+      // Verify readable address and accuracy (raw lat/lon not primary UI)
+      expect(find.text('Market St, SoMa, San Francisco'), findsOneWidget);
+      expect(find.text('37.774929'), findsNothing);
+      expect(find.text('-122.419416'), findsNothing);
       expect(find.text('±5.2 meters'), findsOneWidget);
 
-      // Verify Map button exists
-      expect(find.text('Open in Map Application'), findsOneWidget);
+      // Verify View Emergency Location button opens in-app map
+      final viewLocationBtn = find.text('View Emergency Location');
+      expect(viewLocationBtn, findsOneWidget);
+
+      await tester.ensureVisible(viewLocationBtn);
+      await tester.tap(viewLocationBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(EmergencyMapScreen), findsOneWidget);
+      expect(find.text('Emergency Location'), findsOneWidget);
+      expect(find.text('Market St, SoMa, San Francisco'), findsOneWidget);
+      expect(find.byType(FlutterMap), findsOneWidget);
+      final mapWidget = tester.widget<FlutterMap>(find.byType(FlutterMap));
+      expect(mapWidget.options.initialCenter.latitude, closeTo(37.774929, 0.0001));
+      expect(
+        mapWidget.options.initialCenter.longitude,
+        closeTo(-122.419416, 0.0001),
+      );
+      expect(find.text('© OpenStreetMap contributors'), findsOneWidget);
     });
 
     testWidgets('renders error state when unauthorized (403)', (tester) async {
@@ -143,17 +198,79 @@ void main() {
             initialLongitude: 74.358749,
             emergencyService: emergencyService,
             tokenStorage: const MockTokenStorage(),
+            geocodingService: const _FakeGeocodingService(
+              reverseAddress: 'Gulberg III, Lahore',
+            ),
+            mapTileProvider: _MemoryTileProvider(),
           ),
         ),
       );
 
       await tester.pumpAndSettle();
 
-      // Should show initial sender name and coordinates from notification payload
+      // Should show initial sender name, readable fallback location, and in-app map CTA
       expect(find.text('Ali Imran'), findsOneWidget);
-      expect(find.text('31.520370'), findsOneWidget);
-      expect(find.text('74.358749'), findsOneWidget);
-      expect(find.text('Open in Map Application'), findsOneWidget);
+      expect(find.text('Gulberg III, Lahore'), findsOneWidget);
+      expect(find.text('31.520370'), findsNothing);
+      expect(find.text('View Emergency Location'), findsOneWidget);
+    });
+
+    testWidgets(
+        'displays unavailable message when coordinates are missing or zero',
+        (tester) async {
+      final zeroCoordJson = {
+        'id': 'zero-coord-id',
+        'user_id': 'user-1',
+        'latitude': 0.0,
+        'longitude': 0.0,
+        'status': 'ACTIVE',
+        'created_at': '2026-11-30T10:00:00.000Z',
+        'updated_at': '2026-11-30T10:00:00.000Z',
+        'sender_name': 'Mehak Imran',
+      };
+
+      final client = MockClient((request) async {
+        return http.Response(jsonEncode(zeroCoordJson), 200, headers: {
+          'content-type': 'application/json',
+        });
+      });
+
+      final emergencyService = EmergencyService(
+        baseUrl: 'http://test-server/api/v1',
+        client: client,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EmergencyDetailsScreen(
+            emergencyId: 'zero-coord-id',
+            emergencyService: emergencyService,
+            tokenStorage: const MockTokenStorage(),
+            geocodingService: const _FakeGeocodingService(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Location was unavailable for this alert.'),
+        findsOneWidget,
+      );
+      expect(find.text('View Emergency Location'), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EmergencyMapScreen(
+            latitude: null,
+            longitude: null,
+            senderName: 'Mehak Imran',
+            tileProvider: _MemoryTileProvider(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Emergency Location Unavailable'), findsOneWidget);
     });
 
     testWidgets('displays CANCELLED banner for cancelled emergency',

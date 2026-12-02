@@ -1,13 +1,15 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter_map/flutter_map.dart';
 
 import '../models/journey.dart';
 import '../services/auth_service.dart';
 import '../services/journey_service.dart';
 import '../services/token_storage.dart';
 import '../widgets/journey_status_banner.dart';
+import '../widgets/safe_circle_map_view.dart';
+import 'journey_map_screen.dart';
 
 /// Read/action details screen for a specific Safe Journey, including
 /// when opened by a trusted contact tapping a journey FCM notification.
@@ -18,6 +20,7 @@ class JourneyDetailsScreen extends StatefulWidget {
   final String? currentUserId;
   final JourneyService? journeyService;
   final TokenStorage? tokenStorage;
+  final TileProvider? mapTileProvider;
 
   const JourneyDetailsScreen({
     super.key,
@@ -27,6 +30,7 @@ class JourneyDetailsScreen extends StatefulWidget {
     this.currentUserId,
     this.journeyService,
     this.tokenStorage,
+    this.mapTileProvider,
   });
 
   @override
@@ -168,13 +172,20 @@ class _JourneyDetailsScreenState extends State<JourneyDetailsScreen> {
     }
   }
 
-  Future<void> _openMap(double lat, double lon) async {
-    final uri = Uri.parse(
-      'https://www.google.com/maps/search/?api=1&query=$lat,$lon',
+  void _openInAppMap(Journey journey) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => JourneyMapScreen(
+          destinationName: journey.destination,
+          latitude: journey.destinationLatitude,
+          longitude: journey.destinationLongitude,
+          status: journey.status,
+          expectedArrivalTime: journey.expectedArrivalTime,
+          senderName: journey.senderName,
+          tileProvider: widget.mapTileProvider,
+        ),
+      ),
     );
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
   }
 
   @override
@@ -280,16 +291,15 @@ class _JourneyDetailsScreenState extends State<JourneyDetailsScreen> {
                                         _journey!.completedAt!),
                                   ),
                                 ],
-                                if (_journey!.destinationLatitude != null &&
-                                    _journey!.destinationLongitude != null) ...[
+                                if (isValidMapCoordinate(
+                                  _journey!.destinationLatitude,
+                                  _journey!.destinationLongitude,
+                                )) ...[
                                   const SizedBox(height: 14),
-                                  OutlinedButton.icon(
-                                    onPressed: () => _openMap(
-                                      _journey!.destinationLatitude!,
-                                      _journey!.destinationLongitude!,
-                                    ),
+                                  FilledButton.icon(
+                                    onPressed: () => _openInAppMap(_journey!),
                                     icon: const Icon(Icons.map_outlined),
-                                    label: const Text('Open Destination in Map'),
+                                    label: const Text('View Destination on Map'),
                                   ),
                                 ],
                               ],

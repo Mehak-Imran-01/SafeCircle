@@ -1,13 +1,18 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 
 import '../models/journey.dart';
 import '../services/auth_service.dart';
+import '../services/geocoding_service.dart';
 import '../services/journey_service.dart';
 import '../services/location_service.dart';
 import '../services/token_storage.dart';
 import '../widgets/journey_status_banner.dart';
+import '../widgets/safe_circle_map_view.dart';
+import 'journey_map_screen.dart';
+import 'select_destination_screen.dart';
 
 /// Main Safe Journey monitoring screen for entering destination & ETA,
 /// monitoring an active/overdue journey, confirming safe arrival,
@@ -16,6 +21,8 @@ class SafeJourneyScreen extends StatefulWidget {
   final JourneyService? journeyService;
   final LocationService? locationService;
   final TokenStorage? tokenStorage;
+  final GeocodingService? geocodingService;
+  final TileProvider? mapTileProvider;
   final Journey? initialActiveJourney;
   final ValueChanged<Journey?>? onActiveJourneyChanged;
   final bool embedded;
@@ -25,6 +32,8 @@ class SafeJourneyScreen extends StatefulWidget {
     this.journeyService,
     this.locationService,
     this.tokenStorage,
+    this.geocodingService,
+    this.mapTileProvider,
     this.initialActiveJourney,
     this.onActiveJourneyChanged,
     this.embedded = false,
@@ -45,7 +54,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
   DateTime _selectedEta = DateTime.now().add(const Duration(minutes: 30));
   double? _capturedLat;
   double? _capturedLon;
-  bool _isCapturingLocation = false;
+  bool _manualDestinationMode = false;
 
   Journey? _activeJourney;
   List<Journey> _history = [];
@@ -186,25 +195,42 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
     });
   }
 
-  Future<void> _captureCurrentLocation() async {
-    setState(() => _isCapturingLocation = true);
-    try {
-      final loc = await _locationService.getCurrentLocation(
-        timeLimit: const Duration(seconds: 10),
-      );
-      if (!mounted) return;
-      setState(() {
-        _capturedLat = loc.latitude;
-        _capturedLon = loc.longitude;
-        _isCapturingLocation = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isCapturingLocation = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not acquire GPS coordinates: $e')),
-      );
-    }
+  Future<void> _openDestinationPicker() async {
+    final result = await Navigator.of(context).push<SelectDestinationResult>(
+      MaterialPageRoute(
+        builder: (_) => SelectDestinationScreen(
+          initialName: _destinationController.text.trim(),
+          initialLatitude: _capturedLat,
+          initialLongitude: _capturedLon,
+          geocodingService: widget.geocodingService,
+          locationService: _locationService,
+          tileProvider: widget.mapTileProvider,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _destinationController.text = result.name;
+      _capturedLat = result.latitude;
+      _capturedLon = result.longitude;
+      _manualDestinationMode = false;
+    });
+  }
+
+  void _openActiveJourneyMap(Journey journey) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => JourneyMapScreen(
+          destinationName: journey.destination,
+          latitude: journey.destinationLatitude,
+          longitude: journey.destinationLongitude,
+          status: journey.status,
+          expectedArrivalTime: journey.expectedArrivalTime,
+          senderName: journey.senderName,
+          tileProvider: widget.mapTileProvider,
+        ),
+      ),
+    );
   }
 
   Future<void> _handleStartJourney() async {
@@ -246,6 +272,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
         _destinationController.clear();
         _capturedLat = null;
         _capturedLon = null;
+        _manualDestinationMode = false;
         _isSubmitting = false;
       });
       widget.onActiveJourneyChanged?.call(created);
@@ -507,10 +534,19 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
               const SizedBox(height: 16),
               TextFormField(
                 controller: _destinationController,
+                readOnly: !_manualDestinationMode,
+                onTap: !_manualDestinationMode ? _openDestinationPicker : null,
                 decoration: InputDecoration(
                   labelText: 'Destination *',
-                  hintText: 'e.g., Home, Central Station, Office',
+                  hintText: _manualDestinationMode
+                      ? 'e.g., Home, Central Station, Office'
+                      : 'Tap to select destination on map',
                   prefixIcon: const Icon(Icons.place_outlined),
+                  suffixIcon: IconButton(
+                    tooltip: 'Select on Map',
+                    icon: const Icon(Icons.map_outlined),
+                    onPressed: _openDestinationPicker,
+                  ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -518,7 +554,7 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
                 textInputAction: TextInputAction.done,
                 validator: (value) {
                   if (value == null || value.trim().isEmpty) {
-                    return 'Please enter a destination.';
+                    return 'Please select or enter a destination.';
                   }
                   return null;
                 },
@@ -581,36 +617,66 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
                 ],
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  TextButton.icon(
-                    onPressed:
-                        _isCapturingLocation ? null : _captureCurrentLocation,
-                    icon: _isCapturingLocation
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.my_location, size: 16),
-                    label: Text(
-                      _capturedLat != null
-                          ? 'Coordinates Attached (${_capturedLat!.toStringAsFixed(3)}, ${_capturedLon!.toStringAsFixed(3)})'
-                          : 'Attach GPS Coordinates (Optional)',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                  if (_capturedLat != null)
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 16),
-                      tooltip: 'Clear coordinates',
-                      onPressed: () => setState(() {
+              if (isValidMapCoordinate(_capturedLat, _capturedLon))
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Chip(
+                      avatar: Icon(
+                        Icons.pin_drop_outlined,
+                        size: 16,
+                        color: colorScheme.primary,
+                      ),
+                      label: const Text(
+                        'Destination pinned on map',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      deleteIcon: const Icon(Icons.close, size: 16),
+                      deleteButtonTooltipMessage: 'Clear map location',
+                      onDeleted: () => setState(() {
                         _capturedLat = null;
                         _capturedLon = null;
                       }),
                     ),
-                ],
-              ),
+                    TextButton.icon(
+                      onPressed: _openDestinationPicker,
+                      icon: const Icon(Icons.edit_location_alt_outlined, size: 16),
+                      label: const Text(
+                        'Adjust on Map',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    TextButton.icon(
+                      onPressed: _openDestinationPicker,
+                      icon: const Icon(Icons.map_outlined, size: 16),
+                      label: const Text(
+                        'Select on Map',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _manualDestinationMode = !_manualDestinationMode;
+                      }),
+                      child: Text(
+                        _manualDestinationMode
+                            ? 'Use Map Picker on Tap'
+                            : 'Type Destination Manually',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
               const SizedBox(height: 14),
               FilledButton.icon(
                 onPressed: _isSubmitting ? null : _handleStartJourney,
@@ -709,6 +775,23 @@ class _SafeJourneyScreenState extends State<SafeJourneyScreen> {
               style: theme.textTheme.bodySmall
                   ?.copyWith(color: colorScheme.onSurfaceVariant),
             ),
+            if (isValidMapCoordinate(
+              journey.destinationLatitude,
+              journey.destinationLongitude,
+            )) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () => _openActiveJourneyMap(journey),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.map_outlined),
+                label: const Text('View Destination on Map'),
+              ),
+            ],
             const SizedBox(height: 18),
             FilledButton.icon(
               onPressed: _isSubmitting ? null : _handleCompleteJourney,
